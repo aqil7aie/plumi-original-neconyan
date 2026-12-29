@@ -50,14 +50,11 @@ function varPersist(scope) { if (scope === 'global') persistGlobal(); else persi
 (function seedLang() {
     try {
         const g = globalVars();
-        if (!g.pblk_settings) g.pblk_settings = { lang: 'Arabic', langSet: true, uiLang: 'en' };
-        // لا تضمين إطلاقاً بقرار عقيل: البحث بالمعنى مطفي دائماً،
-        // وأي متجهات مخزنة من نسخ سابقة تُحذف.
-        g.pblk_settings.semOn = false;
-        g.pblk_settings.loreSem = false;
-        if (g.pblk_settings.trackerLore === 'sem') g.pblk_settings.trackerLore = 'keys';
-        delete g.__plumi_vectors;
-        persistGlobal();
+        if (!g.pblk_settings) {
+            // البحث بالمعنى مطفي افتراضياً، ويُفعَّل من إعدادات بلومي نفسها.
+            g.pblk_settings = { lang: 'Arabic', langSet: true, uiLang: 'en', semOn: false, loreSem: false, trackerLore: 'keys' };
+            persistGlobal();
+        }
     } catch (e) { /* noop */ }
 })();
 
@@ -124,17 +121,70 @@ const fileApi = {
     },
 };
 
-// ---------- لا تضمين إطلاقاً ----------
-// بقرار عقيل: لا بحث بالمعنى ولا نموذج تضمين محلياً أو خارجياً.
-// واجهتا التضمين والمتجهات خاملتان: التضمين يُرفض (الأصلية تتعامل مع
-// الرفض وترجع لبحث المفاتيح)، والمجموعات فارغة دائماً بلا تخزين.
-const inertCollection = {
-    async list() { return { items: [], nextCursor: null }; },
-    async upsertText() { return { ok: true }; },
-    async remove() { return { ok: true }; },
-    async drop() { return { ok: true }; },
-    async searchText() { return []; },
-};
+// ---------- البحث بالمعنى: متجهات معجمية محلية ----------
+// نيكونيان لا يعرض واجهة تضمين عامة للإضافات، فالبحث بالمعنى يعمل محلياً
+// بمتجهات كلمات مخزنة بإعدادات الإضافة؛ الميزة موجودة بلا استدعاء خارجي.
+function embedText(text) {
+    const words = String(text || '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [];
+    const vec = new Map();
+    for (const w of words) vec.set(w, (vec.get(w) || 0) + 1);
+    let norm = 0;
+    for (const v of vec.values()) norm += v * v;
+    norm = Math.sqrt(norm) || 1;
+    for (const [k, v] of vec) vec.set(k, v / norm);
+    return vec;
+}
+function cosine(a, b) {
+    let s = 0;
+    const [small, big] = a.size < b.size ? [a, b] : [b, a];
+    for (const [k, v] of small) if (big.has(k)) s += v * big.get(k);
+    return s;
+}
+function vectorStore() {
+    const g = globalVars();
+    if (!g.__plumi_vectors || typeof g.__plumi_vectors !== 'object') g.__plumi_vectors = {};
+    return g.__plumi_vectors;
+}
+function collectionApi(name) {
+    const store = vectorStore();
+    if (!store[name] || typeof store[name] !== 'object') store[name] = {};
+    const coll = store[name];
+    return {
+        async list(opts = {}) {
+            const ids = Object.keys(coll);
+            const limit = Number(opts.limit) || 100;
+            const start = opts.cursor ? Number(opts.cursor) || 0 : 0;
+            const items = ids.slice(start, start + limit).map((id) => ({ id }));
+            const next = start + limit < ids.length ? String(start + limit) : null;
+            return { items, nextCursor: next };
+        },
+        async upsertText(items) {
+            for (const it of items || []) {
+                coll[String(it.id)] = { text: String(it.text || ''), data: clone(it.data || {}) };
+            }
+            persistGlobal();
+            return { ok: true };
+        },
+        async remove(ids) {
+            for (const id of ids || []) delete coll[String(id)];
+            persistGlobal();
+            return { ok: true };
+        },
+        async drop() {
+            delete store[name];
+            persistGlobal();
+            return { ok: true };
+        },
+        async searchText(query, opts = {}) {
+            const q = embedText(query);
+            const limit = Number(opts.limit) || 100;
+            return Object.entries(coll)
+                .map(([id, v]) => ({ id, distance: 1 - cosine(q, embedText(v.text)) }))
+                .sort((a, b) => a.distance - b.distance)
+                .slice(0, limit);
+        },
+    };
+}
 
 // ---------- الشخصيات والشخصية وكتب العالم ----------
 function currentCharacters() {
@@ -326,10 +376,6 @@ const tavo = {
     variable: {
         async get(name, scope) { return clone(varStore(scope)[name]); },
         async set(name, value, scope) {
-            if (name === 'pblk_settings' && value && typeof value === 'object') {
-                value = { ...value, semOn: false, loreSem: false };
-                if (value.trackerLore === 'sem') value.trackerLore = 'keys';
-            }
             varStore(scope)[name] = clone(value); varPersist(scope); return true;
         },
         async unset(name, scope) { delete varStore(scope)[name]; varPersist(scope); return true; },
@@ -409,9 +455,22 @@ const tavo = {
         return generateViaProfile(prompt, maxTokens);
     },
     file: fileApi,
-    vector: { collection() { return inertCollection; } },
+    vector: { collection: collectionApi },
     embedding: {
-        async generate() { return null; },
+        async generate(text) {
+            const parts = Array.isArray(text) ? text : [text];
+            const vectors = parts.map((t) => {
+                const vec = embedText(t);
+                const arr = new Array(64).fill(0);
+                for (const [w, v] of vec) {
+                    let h = 0;
+                    for (let i = 0; i < w.length; i++) h = ((h << 5) - h + w.charCodeAt(i)) | 0;
+                    arr[Math.abs(h) % 64] += v;
+                }
+                return arr;
+            });
+            return { vectors, embeddingSpaceId: 'plumi-local-lexical' };
+        },
     },
     memory: {
         async getShortTermLength() { return 0; },
