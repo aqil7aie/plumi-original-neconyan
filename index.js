@@ -1,0 +1,534 @@
+// بلومي الأصلية على نيكونيان — طبقة توافق فقط.
+// كود بلومي وواجهتها وتصميمها من Pluniala كما هي (entry.js وui/*)،
+// وهذه الطبقة تنفّذ واجهات Tavo التي تستعملها فوق واجهات نيكونيان.
+// الإذن الكتابي من Pluniala بتاريخ 2026-12-29 بشروطها في LICENSE.
+// النسخة المصدر: 0.13.7 — قناتها: https://t.me/pluni_tavo
+
+const BASE = new URL('.', import.meta.url).href;
+const ctx = () => globalThis.SillyTavern.getContext();
+const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+// ---------- التخزين: متغيرات المحادثة والعامة ----------
+function chatVars() {
+    const c = ctx();
+    if (!c.chatMetadata.plumi_original_vars || typeof c.chatMetadata.plumi_original_vars !== 'object') {
+        c.chatMetadata.plumi_original_vars = {};
+    }
+    return c.chatMetadata.plumi_original_vars;
+}
+function globalVars() {
+    const c = ctx();
+    if (!c.extensionSettings.plumi_original_global || typeof c.extensionSettings.plumi_original_global !== 'object') {
+        c.extensionSettings.plumi_original_global = {};
+    }
+    return c.extensionSettings.plumi_original_global;
+}
+function persistChat() { try { (ctx().saveMetadataDebounced || ctx().saveMetadata)?.call(ctx()); } catch (e) { /* noop */ } }
+function persistGlobal() { try { ctx().saveSettingsDebounced(); } catch (e) { /* noop */ } }
+function varStore(scope) { return scope === 'global' ? globalVars() : chatVars(); }
+function varPersist(scope) { if (scope === 'global') persistGlobal(); else persistChat(); }
+
+// بذرة اللغة: واجهة عربية (القاموس العربي) وسجلات بالعربية، ما لم يغيّرها المستخدم.
+(function seedLang() {
+    try {
+        const g = globalVars();
+        if (!g.pblk_settings) {
+            g.pblk_settings = { lang: 'Arabic', langSet: true, uiLang: 'en' };
+            persistGlobal();
+        }
+    } catch (e) { /* noop */ }
+})();
+
+// ---------- الملفات: داخل بيانات المحادثة ----------
+function fileStore() {
+    const v = chatVars();
+    if (!v.__plumi_files || typeof v.__plumi_files !== 'object') v.__plumi_files = {};
+    return v.__plumi_files;
+}
+function fileNameOf(name) { return String(name || '').split('/').pop(); }
+const fileApi = {
+    async save(name, data, opts = {}) {
+        const store = fileStore();
+        store[fileNameOf(name)] = String(data ?? '');
+        persistChat();
+        return 'files/chat/' + fileNameOf(name);
+    },
+    async load(name, opts = {}) {
+        const store = fileStore();
+        const v = store[fileNameOf(name)];
+        if (v === undefined) throw new Error('file not found: ' + name);
+        return v;
+    },
+    async delete(name) {
+        const store = fileStore();
+        delete store[fileNameOf(name)];
+        persistChat();
+        return true;
+    },
+    async list(opts = {}) {
+        const names = Object.keys(fileStore());
+        const limit = Number(opts.limit) || 200;
+        const start = opts.cursor ? Number(opts.cursor) || 0 : 0;
+        const items = names.slice(start, start + limit).map((n) => ({ name: n, path: 'files/chat/' + n }));
+        const next = start + limit < names.length ? String(start + limit) : null;
+        return { items, nextCursor: next };
+    },
+    url(name) {
+        const v = fileStore()[fileNameOf(name)];
+        return typeof v === 'string' && v.startsWith('data:') ? v : '';
+    },
+    async export(name, text) {
+        const blob = new Blob([String(text ?? '')], { type: 'application/octet-stream' });
+        const a = document.createElement('a');
+        a.href = URL.createObjectURL(blob);
+        a.download = fileNameOf(name) || 'plumi-export.txt';
+        document.body.append(a);
+        a.click();
+        setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+        return true;
+    },
+    async import() {
+        return new Promise((resolve) => {
+            const input = document.createElement('input');
+            input.type = 'file';
+            input.onchange = async () => {
+                const f = input.files && input.files[0];
+                if (!f) return resolve(null);
+                resolve({ name: f.name, text: await f.text() });
+            };
+            input.oncancel = () => resolve(null);
+            input.click();
+        });
+    },
+};
+
+// ---------- البحث بالمعنى: متجهات معجمية محلية ----------
+// نيكونيان لا يعرض واجهة تضمين عامة للإضافات، فالبحث بالمعنى يعمل محلياً
+// بمتجهات كلمات مخزنة بإعدادات الإضافة؛ الميزة موجودة بلا استدعاء خارجي.
+function embedText(text) {
+    const words = String(text || '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [];
+    const vec = new Map();
+    for (const w of words) vec.set(w, (vec.get(w) || 0) + 1);
+    let norm = 0;
+    for (const v of vec.values()) norm += v * v;
+    norm = Math.sqrt(norm) || 1;
+    for (const [k, v] of vec) vec.set(k, v / norm);
+    return vec;
+}
+function cosine(a, b) {
+    let s = 0;
+    const [small, big] = a.size < b.size ? [a, b] : [b, a];
+    for (const [k, v] of small) if (big.has(k)) s += v * big.get(k);
+    return s;
+}
+function vectorStore() {
+    const g = globalVars();
+    if (!g.__plumi_vectors || typeof g.__plumi_vectors !== 'object') g.__plumi_vectors = {};
+    return g.__plumi_vectors;
+}
+function collectionApi(name) {
+    const store = vectorStore();
+    if (!store[name] || typeof store[name] !== 'object') store[name] = {};
+    const coll = store[name];
+    return {
+        async list(opts = {}) {
+            const ids = Object.keys(coll);
+            const limit = Number(opts.limit) || 100;
+            const start = opts.cursor ? Number(opts.cursor) || 0 : 0;
+            const items = ids.slice(start, start + limit).map((id) => ({ id }));
+            const next = start + limit < ids.length ? String(start + limit) : null;
+            return { items, nextCursor: next };
+        },
+        async upsertText(items) {
+            for (const it of items || []) {
+                coll[String(it.id)] = { text: String(it.text || ''), data: clone(it.data || {}) };
+            }
+            persistGlobal();
+            return { ok: true };
+        },
+        async remove(ids) {
+            for (const id of ids || []) delete coll[String(id)];
+            persistGlobal();
+            return { ok: true };
+        },
+        async drop() {
+            delete store[name];
+            persistGlobal();
+            return { ok: true };
+        },
+        async searchText(query, opts = {}) {
+            const q = embedText(query);
+            const limit = Number(opts.limit) || 100;
+            return Object.entries(coll)
+                .map(([id, v]) => ({ id, distance: 1 - cosine(q, embedText(v.text)) }))
+                .sort((a, b) => a.distance - b.distance)
+                .slice(0, limit);
+        },
+    };
+}
+
+// ---------- الشخصيات والشخصية وكتب العالم ----------
+function currentCharacters() {
+    const c = ctx();
+    if (c.groupId) {
+        const group = (c.groups || []).find((g) => String(g.id) === String(c.groupId));
+        const members = (group && group.members) || [];
+        return members.map((avatar) => {
+            const ch = (c.characters || []).find((x) => x.avatar === avatar);
+            return { id: avatar, name: (ch && ch.name) || avatar };
+        });
+    }
+    const ch = (c.characters || [])[c.characterId];
+    return ch ? [{ id: ch.avatar || String(c.characterId), name: ch.name || c.name2 || '' }] : [];
+}
+function cardOf(id) {
+    const c = ctx();
+    const ch = (c.characters || []).find((x) => x.avatar === id) || (c.characters || [])[c.characterId];
+    if (!ch) return null;
+    const data = ch.data || {};
+    return {
+        id: ch.avatar || String(id),
+        name: ch.name || data.name || '',
+        description: data.description || ch.description || '',
+        personality: data.personality || ch.personality || '',
+        scenario: data.scenario || ch.scenario || '',
+        first_mes: data.first_mes || ch.first_mes || '',
+        mes_example: data.mes_example || ch.mes_example || '',
+        character_book: data.character_book || null,
+        data,
+    };
+}
+function chatLorebooks() {
+    const c = ctx();
+    const out = [];
+    const wi = c.chatMetadata && c.chatMetadata.world_info;
+    if (wi) out.push({ id: wi, name: wi });
+    const aux = c.chatMetadata && c.chatMetadata.aux_worlds;
+    if (Array.isArray(aux)) for (const n of aux) if (n && n !== wi) out.push({ id: n, name: n });
+    return out;
+}
+async function lorebookOf(name) {
+    const c = ctx();
+    if (!name || typeof c.loadWorldInfo !== 'function') return null;
+    try {
+        const book = await c.loadWorldInfo(name);
+        if (!book) return null;
+        const entries = Object.values(book.entries || {}).map((e) => ({
+            name: e.comment || '',
+            comment: e.comment || '',
+            content: e.content || '',
+            keys: e.key || [],
+            key: e.key || [],
+            enabled: !e.disable,
+            disable: !!e.disable,
+            constant: !!e.constant,
+        }));
+        return { id: name, name, entries };
+    } catch (e) { return null; }
+}
+
+// ---------- التوليد عبر ملف اتصال نيكونيان ----------
+let sendService = null;
+async function generateViaProfile(prompt, maxTokens) {
+    const c = ctx();
+    const profiles = c.extensionSettings?.connectionManager?.profiles || [];
+    const profile = profiles.find((p) => /dolphin/i.test(`${p.name || ''} ${p.model || ''}`)) || profiles[0];
+    if (!profile) throw new Error('لا ملف اتصال في نيكونيان لطلب بلومي');
+    if (!sendService) {
+        sendService = c.ConnectionManagerRequestService
+            || (await import('../../shared.js')).ConnectionManagerRequestService;
+    }
+    const messages = [{ role: 'user', content: String(prompt || '') }];
+    const result = await sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
+        stream: false, extractData: true, includePreset: false, includeInstruct: false,
+    });
+    if (typeof result === 'string') return result;
+    return result?.content || result?.text || result?.choices?.[0]?.message?.content || '';
+}
+
+// ---------- واجهة Tavo ----------
+const pluginHandlers = { on: {}, sidebar: {}, input: {}, last: {} };
+const tavo = {
+    plugin: {
+        i18n: { locale: 'ar', requestedLocale: 'ar' },
+        on(kind, fn) { (pluginHandlers.on[kind] ||= []).push(fn); },
+        onSidebarAction(id, fn) { pluginHandlers.sidebar[id] = fn; },
+        onInputAction(id, fn) { pluginHandlers.input[id] = fn; },
+        onLastMessageAction(id, fn) { pluginHandlers.last[id] = fn; },
+    },
+    variable: {
+        async get(name, scope) { return clone(varStore(scope)[name]); },
+        async set(name, value, scope) { varStore(scope)[name] = clone(value); varPersist(scope); return true; },
+        async unset(name, scope) { delete varStore(scope)[name]; varPersist(scope); return true; },
+        async list(scope) { return clone(varStore(scope)) || {}; },
+    },
+    get(name) { return clone(chatVars()[name]); },
+    set(name, value) { chatVars()[name] = clone(value); persistChat(); return true; },
+    chat: {
+        async current() {
+            const c = ctx();
+            if (!c.chatId && !(c.chat && c.chat.length)) return null;
+            return {
+                id: String(c.chatId || `${c.groupId || ''}|${c.characterId ?? ''}`),
+                characters: currentCharacters(),
+                persona: { id: 'persona', name: c.name1 || 'User' },
+                lorebooks: chatLorebooks(),
+            };
+        },
+        async update(patch) {
+            // إزالة كتاب عالم خدمي قديم: لا مقابل مباشراً، تُتجاهل بأمان.
+            return true;
+        },
+    },
+    message: {
+        async find() {
+            const c = ctx();
+            const chars = currentCharacters();
+            return (c.chat || []).map((m, i) => ({
+                id: i,
+                role: m.is_user ? 'user' : (m.is_system ? 'system' : 'assistant'),
+                content: String(m.mes || ''),
+                characterId: m.is_user ? undefined : (chars[0] && chars[0].id),
+                hidden: !!m.is_system,
+            }));
+        },
+        async current() {
+            const c = ctx();
+            const chat = c.chat || [];
+            for (let i = chat.length - 1; i >= 0; i--) {
+                if (!chat[i].is_user) return { id: i, role: 'assistant' };
+            }
+            return null;
+        },
+    },
+    character: {
+        async get(id) { return cardOf(id); },
+        async list() { return (ctx().characters || []).map((ch) => ({ id: ch.avatar, name: ch.name })); },
+        async find(name) {
+            return (ctx().characters || [])
+                .filter((ch) => String(ch.name || '').toLowerCase().includes(String(name || '').toLowerCase()))
+                .map((ch) => ({ id: ch.avatar, name: ch.name }));
+        },
+    },
+    persona: {
+        async get() {
+            const c = ctx();
+            let description = '';
+            try { description = c.powerUserSettings?.persona_description || ''; } catch (e) { /* noop */ }
+            return { id: 'persona', name: c.name1 || 'User', description };
+        },
+    },
+    lorebook: {
+        async get(id) { return lorebookOf(id); },
+        async find(name) {
+            const names = typeof ctx().getWorldInfoNames === 'function' ? ctx().getWorldInfoNames() : [];
+            const hit = name ? names.filter((n) => n === name || n.toLowerCase().includes(String(name).toLowerCase())) : names;
+            const out = [];
+            for (const n of hit.slice(0, 20)) {
+                const b = await lorebookOf(n);
+                if (b) out.push(b);
+            }
+            return out;
+        },
+    },
+    async generate(prompt, opts = {}) {
+        const maxTokens = Number(opts?.settings?.maxCompletionTokens) || 6000;
+        return generateViaProfile(prompt, maxTokens);
+    },
+    file: fileApi,
+    vector: { collection: collectionApi },
+    embedding: {
+        async generate(text) {
+            const parts = Array.isArray(text) ? text : [text];
+            const vectors = parts.map((t) => {
+                const vec = embedText(t);
+                const arr = new Array(64).fill(0);
+                for (const [w, v] of vec) {
+                    let h = 0;
+                    for (let i = 0; i < w.length; i++) h = ((h << 5) - h + w.charCodeAt(i)) | 0;
+                    arr[Math.abs(h) % 64] += v;
+                }
+                return arr;
+            });
+            return { vectors, embeddingSpaceId: 'plumi-local-lexical' };
+        },
+    },
+    memory: {
+        async getShortTermLength() { return 0; },
+    },
+    utils: {
+        toast(text) {
+            try { globalThis.toastr?.info(String(text)); } catch (e) { /* noop */ }
+        },
+    },
+};
+globalThis.tavo = tavo;
+
+// ---------- أحداث نيكونيان إلى entry الأصلية ----------
+function dispatch(kind, ev) {
+    for (const fn of pluginHandlers.on[kind] || []) {
+        try { fn(ev); } catch (e) { /* noop */ }
+    }
+}
+function chatIdNow() {
+    const c = ctx();
+    return String(c.chatId || `${c.groupId || ''}|${c.characterId ?? ''}`);
+}
+function wireEvents() {
+    const c = ctx();
+    const on = (type, fn) => { if (type) c.eventSource.on(type, fn); };
+    on(c.eventTypes.MESSAGE_RECEIVED, (id) => {
+        dispatch('generation:success', { chatId: chatIdNow(), message: { id, role: 'assistant' } });
+        mountMesStrip();
+    });
+    on(c.eventTypes.MESSAGE_SENT, (id) => dispatch('message:added', { chatId: chatIdNow(), message: { id, role: 'user' } }));
+    on(c.eventTypes.MESSAGE_DELETED, (id) => dispatch('message:deleted', { chatId: chatIdNow(), message: { id } }));
+    on(c.eventTypes.MESSAGE_EDITED, (id) => dispatch('message:updated', { chatId: chatIdNow(), message: { id } }));
+    on(c.eventTypes.GENERATION_STOPPED, () => dispatch('generation:cancelled', { chatId: chatIdNow() }));
+    on(c.eventTypes.CHAT_CHANGED, () => { mountMesStrip(); });
+    // قبل توليد الراوي: بلومي تجمع ورقتها وتحقن بعمقها كما بالأصل.
+    on(c.eventTypes.GENERATION_STARTED, async (type, options, dryRun) => {
+        if (dryRun || type === 'quiet' || options?.quiet_prompt) return;
+        const handlers = pluginHandlers.on['generation:prepare'] || [];
+        const parts = [];
+        const ev = {
+            chatId: chatIdNow(),
+            addContext(part) { parts.push(part); },
+        };
+        for (const fn of handlers) {
+            try { await fn(ev); } catch (e) { /* noop */ }
+        }
+        const cc = ctx();
+        // مسح حقن سابق ثم وضع أجزاء بلومي بعمق كل جزء.
+        for (let i = 0; i < 8; i++) cc.setExtensionPrompt('plumi_original_' + i, '', 1, 0, false, 0);
+        parts.slice(0, 8).forEach((p, i) => {
+            cc.setExtensionPrompt('plumi_original_' + i, String(p.text || ''), 1,
+                Math.max(0, Number(p.position?.depth) || 0), false, 0);
+        });
+    });
+}
+
+// ---------- تحميل ملفات الأصلية كما هي ----------
+function loadCss(href) {
+    const link = document.createElement('link');
+    link.rel = 'stylesheet';
+    link.href = href;
+    document.head.append(link);
+}
+function loadScript(src) {
+    return new Promise((resolve, reject) => {
+        const s = document.createElement('script');
+        s.src = src;
+        s.onload = resolve;
+        s.onerror = reject;
+        document.head.append(s);
+    });
+}
+let mesMountedFor = null;
+function mountMesStrip() {
+    try {
+        const msgs = document.querySelectorAll('#chat .mes:not(.user_mes)');
+        const last = msgs[msgs.length - 1];
+        if (!last) return;
+        const mesId = last.getAttribute('mesid');
+        if (mesMountedFor === mesId && document.getElementById('pblk-mes')) return;
+        document.getElementById('pblk-mes-wrap')?.remove();
+        const wrap = document.createElement('div');
+        wrap.id = 'pblk-mes-wrap';
+        wrap.dir = 'rtl';
+        const root = document.createElement('div');
+        root.id = 'pblk-mes';
+        wrap.append(root);
+        last.append(wrap);
+        mesMountedFor = mesId;
+        // mes.js يقرأ جذرها عند التحميل، فيُعاد تحميلها لكل رد أخير جديد.
+        loadScript(BASE + 'ui/mes.js?v=' + Date.now()).catch(() => {});
+    } catch (e) { /* noop */ }
+}
+function addOpenButton() {
+    if (document.getElementById('plumi-original-open')) return;
+    const btn = document.createElement('button');
+    btn.id = 'plumi-original-open';
+    btn.type = 'button';
+    btn.title = 'بلومي — حارسة العالم';
+    btn.innerHTML = `<img src="${BASE}icons/plumi.png" alt="بلومي" style="width:26px;height:26px;border-radius:50%">`;
+    btn.style.cssText = 'position:fixed;inset-inline-end:14px;bottom:96px;z-index:9999;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(30,24,40,.85);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0';
+    btn.onclick = () => {
+        const fn = pluginHandlers.input['plumi-open-input'] || pluginHandlers.sidebar['plumi-open'];
+        if (fn) fn();
+    };
+    document.body.append(btn);
+}
+
+// نصوص byLang الإنجليزية داخل اللوحة والشريط تُترجم بخريطة إنجليزي-عربي،
+// داخل عناصر بلومي فقط حتى لا يُمس نص المحادثة.
+async function arabizeByLang() {
+    try {
+        await loadScript(BASE + 'ui/i18n-en-ar.js');
+        const map = globalThis.__PLUMI_EN_AR || {};
+        const trNode = (n) => {
+            if (n.nodeType === 3) {
+                const t = n.nodeValue.trim();
+                if (t && map[t]) n.nodeValue = n.nodeValue.replace(t, map[t]);
+                return;
+            }
+            if (n.nodeType !== 1) return;
+            if (n.closest && n.closest('textarea,input,[contenteditable]')) return;
+            for (const a of ['placeholder', 'title', 'aria-label']) {
+                const v = n.getAttribute && n.getAttribute(a);
+                if (v && map[v.trim()]) n.setAttribute(a, map[v.trim()]);
+            }
+            n.childNodes.forEach(trNode);
+        };
+        const scan = () => document.querySelectorAll('.pblk-ov,#pblk-mes-wrap').forEach(trNode);
+        scan();
+        new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, characterData: true });
+    } catch (e) { /* noop */ }
+}
+
+async function boot() {
+    // اتجاه عربي للوحة والشريط مع بقاء التصميم والألوان والحركة كما هي.
+    const rtl = document.createElement('style');
+    rtl.textContent = '.pblk-ov,#pblk-mes-wrap{direction:rtl}';
+    document.head.append(rtl);
+    loadCss(BASE + 'ui/panel.css');
+    loadCss(BASE + 'ui/plumi.css');
+    loadCss(BASE + 'ui/frame.css');
+    loadCss(BASE + 'ui/mes.css');
+    await loadScript(BASE + 'ui/i18n.js');
+    await loadScript(BASE + 'ui/blocks.js');
+    await loadScript(BASE + 'ui/plumi.js');
+    await loadScript(BASE + 'entry.js');
+    wireEvents();
+    await loadScript(BASE + 'ui/main.js');
+    arabizeByLang();
+    addOpenButton();
+    mountMesStrip();
+    const c = ctx();
+    if (c.SlashCommandParser && c.SlashCommand) {
+        try {
+            c.SlashCommandParser.addCommandObject(c.SlashCommand.fromProps({
+                name: 'plumi',
+                helpString: 'فتح بلومي — حارسة العالم',
+                callback: () => {
+                    const fn = pluginHandlers.input['plumi-open-input'] || pluginHandlers.sidebar['plumi-open'];
+                    if (fn) fn();
+                    return '';
+                },
+            }));
+        } catch (e) { /* noop */ }
+    }
+}
+
+export async function activate() {
+    try { await boot(); } catch (e) { console.error('[plumi-original] boot failed', e); }
+}
+export function deactivate() {
+    document.getElementById('plumi-original-open')?.remove();
+    document.getElementById('pblk-mes-wrap')?.remove();
+    document.querySelectorAll('.pblk-ov').forEach((n) => n.remove());
+    try {
+        const c = ctx();
+        for (let i = 0; i < 8; i++) c.setExtensionPrompt('plumi_original_' + i, '', 1, 0, false, 0);
+    } catch (e) { /* noop */ }
+}
