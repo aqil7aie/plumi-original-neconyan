@@ -5807,7 +5807,7 @@
   var NET = { on: false, url: '', key: '', model: '' };
   function netFrom(c) {	
     c = c && typeof c === 'object' ? c : {};
-    return { on: !!c.on, url: String(c.url || '').trim().slice(0, 500), key: String(c.key || '').trim().slice(0, 500), model: String(c.model || '').trim().slice(0, 200), fallback: c.fallback === 'stop' ? 'stop' : 'tavo', whole: !!c.whole, noThink: !!c.noThink };	
+    return { on: !!c.on, url: String(c.url || '').trim().slice(0, 500), key: String(c.key || '').trim().slice(0, 500), model: String(c.model || '').trim().slice(0, 200), fallback: c.fallback === 'stop' ? 'stop' : 'tavo', whole: !!c.whole, noThink: c.noThink !== false /* عربي: التفكير مطفي عام افتراضياً */ };	
   }
   // Ключ в переменной лежит не открытым текстом: макрос карточки вроде {{getglobalvar::…}} показал бы только набор знаков.	
   // Это не шифр, а защита от случайной утечки ключа в промпт.
@@ -5884,7 +5884,7 @@
     if (!noStream && !S.netNoUsage) body.stream_options = { include_usage: true };	
     // «Без рассуждения»: модель отвечает сразу, не тратя предел на размышления. OpenRouter понимает reasoning.enabled,
     // DeepSeek, Z.AI и подобные — thinking.type. Сервер, который такое поле не принимает, получит запрос без него.	
-    if (n.noThink && !S.netNoThinkParam) { if (/openrouter\.ai/i.test(url)) body.reasoning = { enabled: false }; else body.thinking = { type: 'disabled' }; }
+    if (n.noThink !== false && !S.netNoThinkParam) { body.reasoning = { enabled: false }; body.thinking = { type: 'disabled' }; body.reasoning_effort = 'none'; } /* عربي: إطفاء عام */
     var headers = { 'Content-Type': 'application/json', 'Accept': noStream ? 'application/json' : 'text/event-stream' };	
     if (n.key) headers.Authorization = 'Bearer ' + n.key;
     function diag() {	

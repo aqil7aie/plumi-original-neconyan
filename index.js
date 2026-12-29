@@ -601,10 +601,31 @@ async function arabizeByLang() {
     try {
         await loadScript(BASE + 'ui/i18n-en-ar.js');
         const map = globalThis.__PLUMI_EN_AR || {};
+        // عزل الاتجاه: وسم إنجليزي بين قوسين أو كلمة لاتينية داخل جملة عربية
+        // يُلفّ بعنصر معزول حتى لا تنقلب مواضع الكلمات وعلامات الترقيم.
+        const LATIN = /(\([A-Za-z][A-Za-z0-9 _\-]*\)|[A-Za-z][A-Za-z0-9_\-]*)/g;
+        const isolateLatin = (n) => {
+            const v = n.nodeValue;
+            if (!v || !/[؀-ۿ]/.test(v) || !/[A-Za-z]/.test(v)) return;
+            if (!n.parentNode || n.parentNode.closest('bdi,textarea,input,[contenteditable],script,style')) return;
+            const parts = v.split(LATIN);
+            if (parts.length < 2) return;
+            const frag = document.createDocumentFragment();
+            parts.forEach((p, i) => {
+                if (!p) return;
+                if (i % 2 === 1) {
+                    const b = document.createElement('bdi');
+                    b.textContent = p;
+                    frag.append(b);
+                } else frag.append(document.createTextNode(p));
+            });
+            n.parentNode.replaceChild(frag, n);
+        };
         const trNode = (n) => {
             if (n.nodeType === 3) {
                 const t = n.nodeValue.trim();
                 if (t && map[t]) n.nodeValue = n.nodeValue.replace(t, map[t]);
+                isolateLatin(n);
                 return;
             }
             if (n.nodeType !== 1) return;
@@ -708,6 +729,7 @@ async function boot() {
     loadCss(BASE + 'ui/plumi.css');
     loadCss(BASE + 'ui/frame.css');
     loadCss(BASE + 'ui/mes.css');
+    loadCss(BASE + 'ui/rtl-ar.css');
     await loadScript(BASE + 'ui/i18n.js');
     await loadScript(BASE + 'ui/plumi.js');
     await loadScript(BASE + 'entry.js');
