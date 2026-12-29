@@ -1,0 +1,56 @@
+/* © 2026 Pluniala · t.me/pluni_tavo · Все права защищены / All rights reserved · см. LICENSE.txt */	
+/* Плуми: девочка с блокнотом. У каждой позы два кадра: .pl-f1 — основной, .pl-f2 — второй, лежит сверху и появляется по очереди. 
+   Позы: .pl-write .pl-look .pl-rest .pl-err; .pl-calm — без движения; .pl-turn — второй запрос. */	
+.pl { position: relative; display: block; width: 100%; height: 100%; }	
+.pl-fig { position: absolute; inset: 0; transform-origin: 50% 100%; animation: pl-in 0.35s cubic-bezier(.3, 1.4, .5, 1) both; } 
+.pl-f { 
+  position: absolute; inset: 0; width: 100%; height: 100%; display: block; object-fit: contain;	
+  pointer-events: none; user-select: none; -webkit-user-select: none; -webkit-user-drag: none;	
+}	
+.pl-f2 { opacity: 0; } 
+.pl-f { will-change: opacity; } 
+
+/* Кадры сменяются плавно: второй кадр проявляется поверх основного и гаснет обратно (~0.2 с); 
+   основной прячется, только пока второй виден полностью, — так они не просвечивают друг сквозь друга. */	
+/* шуршит: смотрит в блокнот ↔ строчит с «шур-шур»; на втором запросе быстрее */	
+.pl-write .pl-f1 { animation: pl-write-a 2.4s linear infinite; }	
+.pl-write .pl-f2 { animation: pl-write-b 2.4s ease-in-out infinite; }	
+.pl-write.pl-turn .pl-f1, .pl-write.pl-turn .pl-f2 { animation-duration: 1.5s; } 
+.pl-write .pl-fig { animation: pl-in 0.35s cubic-bezier(.3, 1.4, .5, 1) both, pl-bob 1.2s ease-in-out 0.35s infinite alternate; }	
+
+/* всё записала: сначала радуется с сердечком, потом спокойно улыбается; иногда снова радуется */ 
+.pl-look .pl-f1 { animation: pl-look-a 9s linear infinite; }	
+.pl-look .pl-f2 { animation: pl-look-b 9s ease-in-out infinite; } 
+
+/* отдыхает: спит на блокноте, дышит; иногда зевает */ 
+.pl-rest .pl-fig { animation: pl-in 0.35s ease-out both, pl-breathe 4s ease-in-out 0.35s infinite; } 
+.pl-rest .pl-f1 { animation: pl-rest-a 8s linear infinite; } 
+.pl-rest .pl-f2 { animation: pl-rest-b 8s ease-in-out infinite; } 
+
+/* запуталась: растерянно смотрит ↔ зажмуривается «><», слегка покачиваясь */	
+.pl-err .pl-f1 { animation: pl-err-a 4.8s linear infinite; }	
+.pl-err .pl-f2 { animation: pl-err-b 4.8s ease-in-out infinite; } 
+.pl-err .pl-fig { animation: pl-in 0.35s ease-out both, pl-sway 4.8s ease-in-out 0.35s infinite; }	
+
+/* старые плашки и «меньше движения»: основной кадр, всё стоит */	
+.pl-calm .pl-fig, .pl-calm .pl-f { animation: none !important; } 
+.pl-calm .pl-f1 { opacity: 1 !important; } 
+.pl-calm .pl-f2 { opacity: 0 !important; } 
+@media (prefers-reduced-motion: reduce) {	
+  .pl .pl-fig, .pl .pl-f { animation: none !important; }	
+  .pl .pl-f1 { opacity: 1 !important; }	
+  .pl .pl-f2 { opacity: 0 !important; } 
+}	
+
+@keyframes pl-in { from { opacity: 0; transform: scale(0.85); } to { opacity: 1; transform: scale(1); } } 
+@keyframes pl-bob { from { transform: translateY(0) rotate(0deg); } to { transform: translateY(-0.6px) rotate(-0.8deg); } }	
+@keyframes pl-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.01, 1.02); } } 
+@keyframes pl-sway { 0%, 100% { transform: rotate(0deg); } 25% { transform: rotate(0.8deg); } 55% { transform: rotate(-1.6deg); } 70% { transform: rotate(1.2deg); } 85% { transform: rotate(-0.4deg); } }	
+@keyframes pl-write-a { 0%, 50% { opacity: 1; } 50.1%, 91.9% { opacity: 0; } 92%, 100% { opacity: 1; } }	
+@keyframes pl-write-b { 0%, 42% { opacity: 0; } 50%, 92% { opacity: 1; } 100% { opacity: 0; } } 
+@keyframes pl-look-a { 0%, 17.9% { opacity: 0; } 18%, 82% { opacity: 1; } 82.1%, 91.9% { opacity: 0; } 92%, 100% { opacity: 1; } }	
+@keyframes pl-look-b { 0%, 18% { opacity: 1; } 20%, 80% { opacity: 0; } 82%, 92% { opacity: 1; } 94%, 100% { opacity: 0; } }	
+@keyframes pl-rest-a { 0%, 55% { opacity: 1; } 55.1%, 71.9% { opacity: 0; } 72%, 100% { opacity: 1; } }	
+@keyframes pl-rest-b { 0%, 52% { opacity: 0; } 55%, 72% { opacity: 1; } 75%, 100% { opacity: 0; } } 
+@keyframes pl-err-a { 0%, 44% { opacity: 1; } 44.1%, 77.9% { opacity: 0; } 78%, 100% { opacity: 1; } } 
+@keyframes pl-err-b { 0%, 40% { opacity: 0; } 44%, 78% { opacity: 1; } 82%, 100% { opacity: 0; } }	
