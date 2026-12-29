@@ -5,9 +5,155 @@
 // النسخة المصدر: 0.13.7 — قناتها: https://t.me/pluni_tavo
 
 const BASE = new URL('.', import.meta.url).href;
-const VER = '0.13.7-ar10'; // بصمة نسخة بكل أصل: تحديث فوق قديم لا يأخذ ملفات مكاشة
+const VER = '0.13.7-ar11'; // بصمة نسخة بكل أصل: تحديث فوق قديم لا يأخذ ملفات مكاشة
 const ctx = () => globalThis.SillyTavern.getContext();
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
+
+// ---------- الاتصال المباشر بلا حجب CORS ----------
+// بلومي الأصلية تطلب مزودها الخاص من الصفحة مباشرة (fetch إلى
+// ‎/chat/completions و/models)، ومزودون مثل دولفين لا يسمحون بطلبات
+// الصفحات فيحجبها المتصفح قبل أن تصل. خادم نيكونيان نفسه عنده مصدر
+// «مخصص» يمرّر الطلب خادمياً، فنحوّل طلبي بلومي إليه بعنوانها ومفتاحها
+// ونموذجها كما كتبها المستخدم: المفتاح يمر بترويسة الطلب فقط ولا تحفظه
+// هذه الطبقة، والبث يعود كما هو، وحقول إطفاء التفكير تمر بجسم الطلب،
+// وإشارة القطع نفسها تصل فزر الإيقاف ومهلة الخمول يعملان كما بالأصل.
+// إن غاب مسار الخادم (404/405) أو تعذر الوصول إليه سقطنا للطلب المباشر
+// الأصلي، فلا أسوأ من قبل. الاعتراض مقصور على طلبي بلومي: مسار ينتهي
+// بـ/chat/completions أو /models من أصل مختلف، ونداء من ملفات بلومي.
+const nativeFetch = globalThis.fetch ? globalThis.fetch.bind(globalThis) : null;
+let csrfTokenCache = '';
+async function backendHeaders() {
+    try {
+        const h = ctx().getRequestHeaders?.();
+        if (h && typeof h === 'object') return { ...h };
+    } catch (e) { /* noop */ }
+    if (!csrfTokenCache) {
+        try {
+            const r = await nativeFetch('/csrf-token');
+            const j = await r.json().catch(() => ({}));
+            csrfTokenCache = j.token || '';
+        } catch (e) { /* noop */ }
+    }
+    return csrfTokenCache ? { 'X-CSRF-Token': csrfTokenCache } : {};
+}
+function headerEntries(headers) {
+    const out = [];
+    if (!headers) return out;
+    try {
+        if (typeof headers.forEach === 'function' && typeof headers.get === 'function') {
+            headers.forEach((v, k) => out.push([k, v]));
+        } else if (Array.isArray(headers)) {
+            for (const pair of headers) if (pair) out.push([pair[0], pair[1]]);
+        } else {
+            for (const [k, v] of Object.entries(headers)) out.push([k, v]);
+        }
+    } catch (e) { /* noop */ }
+    return out;
+}
+function includeHeadersYaml(headers) {
+    // ترويسات بلومي كما هي عدا ما يضعه الخادم بنفسه؛ القيم مقتبسة JSON
+    // وهو اقتباس YAML صالح، فلا تكسرها رموز بالمفتاح.
+    const skip = new Set(['content-type', 'accept', 'host', 'content-length', 'origin', 'referer']);
+    return headerEntries(headers)
+        .filter(([k]) => k && !skip.has(String(k).toLowerCase()))
+        .map(([k, v]) => `${k}: ${JSON.stringify(String(v))}`)
+        .join('\n');
+}
+async function backendPost(path, payload, signal) {
+    const send = async () => nativeFetch(path, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...(await backendHeaders()) },
+        body: JSON.stringify(payload),
+        signal,
+    });
+    let res = await send();
+    if (res.status === 403 && csrfTokenCache) {
+        // رمز CSRF قديم: جدّده مرة واحدة ثم أعد الطلب نفسه.
+        csrfTokenCache = '';
+        res = await send();
+    }
+    return res;
+}
+async function routeUnavailable(res) {
+    if (res.status === 404 || res.status === 405) return true;
+    if (res.status === 403) {
+        const text = await res.clone().text().catch(() => '');
+        return /csrf/i.test(text); // رفض الخادم نفسه لا خطأ المزود
+    }
+    return false;
+}
+async function routeDirectFetch(input, init) {
+    const url = new URL(String(input), globalThis.location.href);
+    const isChat = /\/chat\/completions\/?$/i.test(url.pathname);
+    const isModels = /\/models\/?$/i.test(url.pathname);
+    const method = String(init.method || 'GET').toUpperCase();
+    const base = url.href.replace(/\/(chat\/completions|models)\/?$/i, '');
+    const includeHeaders = includeHeadersYaml(init.headers);
+    if (isChat && method === 'POST') {
+        let body = {};
+        try { body = JSON.parse(String(init.body || '{}')); } catch (e) { return null; }
+        const { model, messages, max_tokens, stream, temperature, ...extra } = body;
+        const payload = {
+            chat_completion_source: 'custom',
+            custom_url: base,
+            custom_include_headers: includeHeaders,
+            // JSON صالح كـYAML، فيمرّر thinking/reasoning/stream_options كما هي.
+            custom_include_body: Object.keys(extra).length ? JSON.stringify(extra) : '',
+            custom_exclude_body: '',
+            model,
+            messages,
+            max_tokens,
+            stream: !!stream,
+            temperature,
+        };
+        const res = await backendPost('/api/backends/chat-completions/generate', payload, init.signal);
+        if (await routeUnavailable(res)) return null; // لا مسار خادم: مباشر كما بالأصل
+        return res; // البث والخطأ يعودان لبلومي كما هما، ومنطق إعادتها يعمل
+    }
+    if (isModels && method === 'GET') {
+        const res = await backendPost('/api/backends/chat-completions/status', {
+            chat_completion_source: 'custom',
+            custom_url: base,
+            custom_include_headers: includeHeaders,
+        }, init.signal);
+        if (!res.ok) return null;
+        const j = await res.clone().json().catch(() => null);
+        if (!j || !Array.isArray(j.data)) return null;
+        return new Response(JSON.stringify(j), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+        });
+    }
+    return null;
+}
+if (nativeFetch && !globalThis.__plumiDirectRouteInstalled) {
+    globalThis.__plumiDirectRouteInstalled = true;
+    globalThis.fetch = async function plumiRoutedFetch(input, init = {}) {
+        try {
+            const raw = typeof input === 'string' || input instanceof URL ? String(input) : null;
+            if (raw && /^https?:\/\//i.test(raw)) {
+                const url = new URL(raw);
+                const sameOrigin = url.origin === globalThis.location.origin;
+                const plumiPath = /\/(chat\/completions|models)\/?$/i.test(url.pathname);
+                // نداء من إضافة أخرى معروف بمساره لا يُمس؛ وإن تعذر معرفة
+                // المنادي من المكدس فالمسار الضيق وحده يكفي.
+                const stack = String(new Error().stack || '');
+                const otherExtension = stack.includes('extensions/third-party/') && !stack.includes('plumi');
+                if (!sameOrigin && plumiPath && !otherExtension) {
+                    const routed = await routeDirectFetch(raw, init).catch((e) => {
+                        if (init.signal && init.signal.aborted) throw e; // قطع المستخدم أو الخمول لا يُعاد
+                        return null; // تعذر الخادم: سقوط للمباشر الأصلي
+                    });
+                    if (routed) return routed;
+                }
+            }
+        } catch (e) {
+            if (init.signal && init.signal.aborted) throw e;
+            // أي عطل بالتمرير لا يكسر الطلب الأصلي.
+        }
+        return nativeFetch(input, init);
+    };
+}
 
 // نيكونيان يكشف المحادثة الحالية بـ characterId/groupId وchatId اسم ملف المحادثة
 // (characters[this_chid]?.chat)؛ عند الإقلاع على الشاشة الرئيسية لا محادثة بعد.
