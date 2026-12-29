@@ -246,6 +246,21 @@ async function lorebookOf(name) {
 }
 
 // ---------- التوليد عبر ملف اتصال نيكونيان ----------
+// دولفين يعلّق نحو نصف طلباته بلا رد ولا خطأ، وبلا مهلة يبقى «تقرأ الرد»
+// معلقاً للأبد. فكل محاولة بسقف زمني، وعند التعليق إعادة واحدة تلقائية،
+// وبعدها رسالة عربية واضحة بدل تعليق صامت. زر إيقاف بلومي يمنع الإعادة.
+const GEN_TIMEOUT_MS = Number(globalThis.__PLUMI_GEN_TIMEOUT_MS) || 60000;
+let plumiStopAt = 0;
+document.addEventListener('click', (e) => {
+    if (e.target?.closest?.('.pblk-work-stop')) plumiStopAt = Date.now();
+}, true);
+function withTimeout(promise, ms) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error('__plumi_timeout__')), ms);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
 let sendService = null;
 async function generateViaProfile(prompt, maxTokens) {
     const c = ctx();
@@ -266,21 +281,44 @@ async function generateViaProfile(prompt, maxTokens) {
     };
     const ordered = [...profiles].sort((a, b) => score(a) - score(b));
     const messages = [{ role: 'user', content: String(prompt || '') }];
+    const startedAt = Date.now();
     let lastErr = null;
+    let timedOut = false;
     for (const profile of ordered) {
-        try {
-            const result = await sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
-                stream: false, extractData: true, includePreset: false, includeInstruct: false,
-            });
-            const text = typeof result === 'string' ? result
-                : (result?.content || result?.text || result?.choices?.[0]?.message?.content || '');
-            if (text) return text;
-            lastErr = new Error(`ملف «${profile.name || profile.id}» رجع فارغاً`);
-        } catch (e) {
-            lastErr = new Error(`ملف «${profile.name || profile.id}»: ${(e && e.message) || e}`);
+        // محاولتان عند التعليق فقط؛ الخطأ الصريح أو الرد الفارغ ينتقل للملف التالي.
+        for (let attempt = 0; attempt < 2; attempt++) {
+            if (plumiStopAt >= startedAt) throw new Error('أُوقف طلب بلومي بزر الإيقاف');
+            try {
+                const result = await withTimeout(
+                    sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
+                        stream: false, extractData: true, includePreset: false, includeInstruct: false,
+                    }),
+                    GEN_TIMEOUT_MS,
+                );
+                const text = typeof result === 'string' ? result
+                    : (result?.content || result?.text || result?.choices?.[0]?.message?.content || '');
+                if (text) return text;
+                lastErr = new Error(`ملف «${profile.name || profile.id}» رجع فارغاً`);
+                break;
+            } catch (e) {
+                if (e && e.message === '__plumi_timeout__') {
+                    timedOut = true;
+                    lastErr = new Error(`ملف «${profile.name || profile.id}» علّق بلا رد ${GEN_TIMEOUT_MS / 1000} ثانية`);
+                    if (attempt === 0 && plumiStopAt < startedAt) {
+                        try { globalThis.toastr?.warning('بلومي: علّق الاتصال بلا رد، أعيد المحاولة مرة واحدة'); } catch (err) { /* noop */ }
+                        continue;
+                    }
+                    break;
+                }
+                lastErr = new Error(`ملف «${profile.name || profile.id}»: ${(e && e.message) || e}`);
+                break;
+            }
         }
     }
-    throw new Error('فشل اتصال بلومي بكل ملفات نيكونيان — آخر خطأ: ' + ((lastErr && lastErr.message) || 'غير معروف'));
+    if (plumiStopAt >= startedAt) throw new Error('أُوقف طلب بلومي بزر الإيقاف');
+    throw new Error(timedOut
+        ? 'بلومي: الاتصال يعلّق بلا رد حتى بعد إعادة المحاولة — جرّب بعد قليل أو بدّل ملف الاتصال. آخر خطأ: ' + ((lastErr && lastErr.message) || 'غير معروف')
+        : 'فشل اتصال بلومي بكل ملفات نيكونيان — آخر خطأ: ' + ((lastErr && lastErr.message) || 'غير معروف'));
 }
 
 // ---------- واجهة Tavo ----------
