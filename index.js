@@ -50,10 +50,14 @@ function varPersist(scope) { if (scope === 'global') persistGlobal(); else persi
 (function seedLang() {
     try {
         const g = globalVars();
-        if (!g.pblk_settings) {
-            g.pblk_settings = { lang: 'Arabic', langSet: true, uiLang: 'en' };
-            persistGlobal();
-        }
+        if (!g.pblk_settings) g.pblk_settings = { lang: 'Arabic', langSet: true, uiLang: 'en' };
+        // لا تضمين إطلاقاً بقرار عقيل: البحث بالمعنى مطفي دائماً،
+        // وأي متجهات مخزنة من نسخ سابقة تُحذف.
+        g.pblk_settings.semOn = false;
+        g.pblk_settings.loreSem = false;
+        if (g.pblk_settings.trackerLore === 'sem') g.pblk_settings.trackerLore = 'keys';
+        delete g.__plumi_vectors;
+        persistGlobal();
     } catch (e) { /* noop */ }
 })();
 
@@ -120,70 +124,17 @@ const fileApi = {
     },
 };
 
-// ---------- البحث بالمعنى: متجهات معجمية محلية ----------
-// نيكونيان لا يعرض واجهة تضمين عامة للإضافات، فالبحث بالمعنى يعمل محلياً
-// بمتجهات كلمات مخزنة بإعدادات الإضافة؛ الميزة موجودة بلا استدعاء خارجي.
-function embedText(text) {
-    const words = String(text || '').toLowerCase().match(/[\p{L}\p{N}]{2,}/gu) || [];
-    const vec = new Map();
-    for (const w of words) vec.set(w, (vec.get(w) || 0) + 1);
-    let norm = 0;
-    for (const v of vec.values()) norm += v * v;
-    norm = Math.sqrt(norm) || 1;
-    for (const [k, v] of vec) vec.set(k, v / norm);
-    return vec;
-}
-function cosine(a, b) {
-    let s = 0;
-    const [small, big] = a.size < b.size ? [a, b] : [b, a];
-    for (const [k, v] of small) if (big.has(k)) s += v * big.get(k);
-    return s;
-}
-function vectorStore() {
-    const g = globalVars();
-    if (!g.__plumi_vectors || typeof g.__plumi_vectors !== 'object') g.__plumi_vectors = {};
-    return g.__plumi_vectors;
-}
-function collectionApi(name) {
-    const store = vectorStore();
-    if (!store[name] || typeof store[name] !== 'object') store[name] = {};
-    const coll = store[name];
-    return {
-        async list(opts = {}) {
-            const ids = Object.keys(coll);
-            const limit = Number(opts.limit) || 100;
-            const start = opts.cursor ? Number(opts.cursor) || 0 : 0;
-            const items = ids.slice(start, start + limit).map((id) => ({ id }));
-            const next = start + limit < ids.length ? String(start + limit) : null;
-            return { items, nextCursor: next };
-        },
-        async upsertText(items) {
-            for (const it of items || []) {
-                coll[String(it.id)] = { text: String(it.text || ''), data: clone(it.data || {}) };
-            }
-            persistGlobal();
-            return { ok: true };
-        },
-        async remove(ids) {
-            for (const id of ids || []) delete coll[String(id)];
-            persistGlobal();
-            return { ok: true };
-        },
-        async drop() {
-            delete store[name];
-            persistGlobal();
-            return { ok: true };
-        },
-        async searchText(query, opts = {}) {
-            const q = embedText(query);
-            const limit = Number(opts.limit) || 100;
-            return Object.entries(coll)
-                .map(([id, v]) => ({ id, distance: 1 - cosine(q, embedText(v.text)) }))
-                .sort((a, b) => a.distance - b.distance)
-                .slice(0, limit);
-        },
-    };
-}
+// ---------- لا تضمين إطلاقاً ----------
+// بقرار عقيل: لا بحث بالمعنى ولا نموذج تضمين محلياً أو خارجياً.
+// واجهتا التضمين والمتجهات خاملتان: التضمين يُرفض (الأصلية تتعامل مع
+// الرفض وترجع لبحث المفاتيح)، والمجموعات فارغة دائماً بلا تخزين.
+const inertCollection = {
+    async list() { return { items: [], nextCursor: null }; },
+    async upsertText() { return { ok: true }; },
+    async remove() { return { ok: true }; },
+    async drop() { return { ok: true }; },
+    async searchText() { return []; },
+};
 
 // ---------- الشخصيات والشخصية وكتب العالم ----------
 function currentCharacters() {
@@ -246,20 +197,51 @@ async function lorebookOf(name) {
 }
 
 // ---------- التوليد عبر ملف اتصال نيكونيان ----------
-// دولفين يعلّق نحو نصف طلباته بلا رد ولا خطأ، وبلا مهلة يبقى «تقرأ الرد»
-// معلقاً للأبد. فكل محاولة بسقف زمني، وعند التعليق إعادة واحدة تلقائية،
-// وبعدها رسالة عربية واضحة بدل تعليق صامت. زر إيقاف بلومي يمنع الإعادة.
-const GEN_TIMEOUT_MS = Number(globalThis.__PLUMI_GEN_TIMEOUT_MS) || 60000;
+// كما بالأصلية على تافو: طلب واحد برسالة مستخدم واحدة وحد الرد الذي
+// تطلبه بلومي نفسها، لكن هنا بالبث وإطفاء التفكير صراحة، لأن ملف
+// نيكونيان قد يحمل تفكيراً مشتغلاً يبطئ القراءة، والانتظار بلا بث
+// يجعل التعليق يبدو أطول. المهلة على الخمول لا على الرد كله: 45 ثانية
+// لأول جزء و30 بين الأجزاء، وعند تعليق قبل أي جزء إعادة واحدة.
+const GEN_FIRST_MS = Number(globalThis.__PLUMI_GEN_FIRST_MS) || 45000;
+const GEN_IDLE_MS = Number(globalThis.__PLUMI_GEN_IDLE_MS) || 30000;
 let plumiStopAt = 0;
 document.addEventListener('click', (e) => {
     if (e.target?.closest?.('.pblk-work-stop')) plumiStopAt = Date.now();
 }, true);
-function withTimeout(promise, ms) {
-    let timer;
-    const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error('__plumi_timeout__')), ms);
-    });
-    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+function chunkText(chunk) {
+    if (typeof chunk === 'string') return chunk;
+    return chunk?.choices?.[0]?.delta?.content
+        || chunk?.choices?.[0]?.message?.content
+        || chunk?.content || chunk?.text || '';
+}
+async function readStream(result, startedAt, ctl) {
+    let text = '';
+    let lastAt = Date.now();
+    const iter = result[Symbol.asyncIterator]();
+    while (true) {
+        if (plumiStopAt >= startedAt) {
+            try { ctl?.abort(); } catch (e) { /* noop */ }
+            throw new Error('أُوقف طلب بلومي بزر الإيقاف');
+        }
+        const budget = text ? GEN_IDLE_MS : GEN_FIRST_MS;
+        let timer;
+        const next = await Promise.race([
+            iter.next(),
+            new Promise((_, reject) => {
+                timer = setTimeout(() => {
+                    // قطع الطلب نفسه لا الانتظار فقط، حتى لا تتراكم طلبات
+                    // موقفة عند المزود تبطئ المحاولة التالية.
+                    try { ctl?.abort(); } catch (e) { /* noop */ }
+                    reject(new Error('__plumi_timeout__'));
+                }, budget);
+            }),
+        ]).finally(() => clearTimeout(timer));
+        if (next.done) break;
+        const piece = chunkText(next.value);
+        if (piece) { text += piece; lastAt = Date.now(); }
+        else if (Date.now() - lastAt > budget) throw new Error('__plumi_timeout__');
+    }
+    return text;
 }
 let sendService = null;
 async function generateViaProfile(prompt, maxTokens) {
@@ -271,8 +253,6 @@ async function generateViaProfile(prompt, maxTokens) {
         sendService = c.ConnectionManagerRequestService
             || (await import('../../shared.js')).ConnectionManagerRequestService;
     }
-    // الترتيب: دولفين الخلفي أولاً، ثم ملف المحادثة المختار، ثم البقية.
-    // إن فشل ملف (جسر مطفأ مثلاً) نجرّب التالي بدل موت الطلب كله.
     const score = (p) => {
         const s = `${p.name || ''} ${p.model || ''} ${p['api-url'] || ''}`;
         if (/dolphin|dphn|deepseek/i.test(s)) return 0;
@@ -285,32 +265,44 @@ async function generateViaProfile(prompt, maxTokens) {
     let lastErr = null;
     let timedOut = false;
     for (const profile of ordered) {
-        // محاولتان عند التعليق فقط؛ الخطأ الصريح أو الرد الفارغ ينتقل للملف التالي.
+        // محاولتان عند التعليق قبل أي جزء؛ الخطأ الصريح ينتقل للملف التالي.
+        // إن رفض المزود حقول إطفاء التفكير أعدنا بلا بها مرة، كما بالأصلية.
+        let noThink = true;
         for (let attempt = 0; attempt < 2; attempt++) {
             if (plumiStopAt >= startedAt) throw new Error('أُوقف طلب بلومي بزر الإيقاف');
             try {
-                const result = await withTimeout(
-                    sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
-                        stream: false, extractData: true, includePreset: false, includeInstruct: false,
-                    }),
-                    GEN_TIMEOUT_MS,
-                );
-                const text = typeof result === 'string' ? result
-                    : (result?.content || result?.text || result?.choices?.[0]?.message?.content || '');
+                const override = noThink
+                    ? { thinking: { type: 'disabled' }, reasoning_effort: 'none' }
+                    : undefined;
+                const ctl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+                const result = await sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
+                    stream: true, extractData: true, includePreset: false, includeInstruct: false,
+                    signal: ctl ? ctl.signal : undefined,
+                }, override);
+                const text = result && typeof result[Symbol.asyncIterator] === 'function'
+                    ? await readStream(result, startedAt, ctl)
+                    : (typeof result === 'string' ? result
+                        : (result?.content || result?.text || result?.choices?.[0]?.message?.content || ''));
                 if (text) return text;
                 lastErr = new Error(`ملف «${profile.name || profile.id}» رجع فارغاً`);
                 break;
             } catch (e) {
-                if (e && e.message === '__plumi_timeout__') {
+                const msg = (e && e.message) || String(e);
+                if (msg === '__plumi_timeout__') {
                     timedOut = true;
-                    lastErr = new Error(`ملف «${profile.name || profile.id}» علّق بلا رد ${GEN_TIMEOUT_MS / 1000} ثانية`);
+                    lastErr = new Error(`ملف «${profile.name || profile.id}» علّق بلا رد`);
                     if (attempt === 0 && plumiStopAt < startedAt) {
                         try { globalThis.toastr?.warning('بلومي: علّق الاتصال بلا رد، أعيد المحاولة مرة واحدة'); } catch (err) { /* noop */ }
                         continue;
                     }
                     break;
                 }
-                lastErr = new Error(`ملف «${profile.name || profile.id}»: ${(e && e.message) || e}`);
+                if (noThink && /thinking|reasoning|unknown|unrecognized|unsupported|extra/i.test(msg)) {
+                    noThink = false;
+                    attempt--; // إعادة بلا حقول التفكير لا تُحسب محاولة تعليق
+                    continue;
+                }
+                lastErr = new Error(`ملف «${profile.name || profile.id}»: ${msg}`);
                 break;
             }
         }
@@ -333,7 +325,13 @@ const tavo = {
     },
     variable: {
         async get(name, scope) { return clone(varStore(scope)[name]); },
-        async set(name, value, scope) { varStore(scope)[name] = clone(value); varPersist(scope); return true; },
+        async set(name, value, scope) {
+            if (name === 'pblk_settings' && value && typeof value === 'object') {
+                value = { ...value, semOn: false, loreSem: false };
+                if (value.trackerLore === 'sem') value.trackerLore = 'keys';
+            }
+            varStore(scope)[name] = clone(value); varPersist(scope); return true;
+        },
         async unset(name, scope) { delete varStore(scope)[name]; varPersist(scope); return true; },
         async list(scope) { return clone(varStore(scope)) || {}; },
     },
@@ -411,22 +409,9 @@ const tavo = {
         return generateViaProfile(prompt, maxTokens);
     },
     file: fileApi,
-    vector: { collection: collectionApi },
+    vector: { collection() { return inertCollection; } },
     embedding: {
-        async generate(text) {
-            const parts = Array.isArray(text) ? text : [text];
-            const vectors = parts.map((t) => {
-                const vec = embedText(t);
-                const arr = new Array(64).fill(0);
-                for (const [w, v] of vec) {
-                    let h = 0;
-                    for (let i = 0; i < w.length; i++) h = ((h << 5) - h + w.charCodeAt(i)) | 0;
-                    arr[Math.abs(h) % 64] += v;
-                }
-                return arr;
-            });
-            return { vectors, embeddingSpaceId: 'plumi-local-lexical' };
-        },
+        async generate() { return null; },
     },
     memory: {
         async getShortTermLength() { return 0; },
