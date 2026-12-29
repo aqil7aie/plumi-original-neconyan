@@ -5,6 +5,7 @@
 // النسخة المصدر: 0.13.7 — قناتها: https://t.me/pluni_tavo
 
 const BASE = new URL('.', import.meta.url).href;
+const VER = '0.13.7-ar10'; // بصمة نسخة بكل أصل: تحديث فوق قديم لا يأخذ ملفات مكاشة
 const ctx = () => globalThis.SillyTavern.getContext();
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
@@ -600,7 +601,7 @@ function addOpenButton() {
 // داخل عناصر بلومي فقط حتى لا يُمس نص المحادثة.
 async function arabizeByLang() {
     try {
-        await loadScript(BASE + 'ui/i18n-en-ar.js');
+        await loadScript(BASE + 'ui/i18n-en-ar.js?v=' + VER);
         const map = globalThis.__PLUMI_EN_AR || {};
         // عزل الاتجاه: وسم إنجليزي بين قوسين أو كلمة لاتينية داخل جملة عربية
         // يُلفّ بعنصر معزول حتى لا تنقلب مواضع الكلمات وعلامات الترقيم.
@@ -708,7 +709,7 @@ async function ensurePanelForCurrentChat() {
 async function boot() {
     // اتجاه عربي للوحة والشريط مع بقاء التصميم والألوان والحركة كما هي.
     const rtl = document.createElement('style');
-    rtl.textContent = '.pblk-ov,#pblk-mes-wrap{direction:rtl}'
+    rtl.textContent = '.pblk-ov,#pblk-mes-wrap{direction:rtl;unicode-bidi:isolate}.pblk-ov *,#pblk-mes-wrap *{text-align:start!important}.pblk-ov :is(.pblk-btn,.pblk-tab,.pblk-chip,.pblk-pick,.pblk-seg-b,.pblk-empty),#pblk-mes-wrap :is(.pblk-btn,.pblk-pick){text-align:center!important}'
         // ألوان الكتل كما بتافو حرفياً: المفعّلة مصبوغة بلون مجموعتها وحدّها،
         // وأيقونتها بدائرة مصمتة بلون المجموعة. تقوية ضد ثيمات نيكونيان فقط.
         + 'body .pblk-ov .pblk-chips-cards.pblk-tone .pblk-chip.on{background:color-mix(in srgb,var(--c) 32%,var(--pb-surface))!important;box-shadow:inset 0 0 0 2px var(--c)!important;color:var(--pb-text)!important}'
@@ -749,14 +750,14 @@ async function boot() {
             }
         });
     }).observe(document.body, { childList: true, subtree: true });
-    loadCss(BASE + 'ui/panel.css');
-    loadCss(BASE + 'ui/plumi.css');
-    loadCss(BASE + 'ui/frame.css');
-    loadCss(BASE + 'ui/mes.css');
-    loadCss(BASE + 'ui/rtl-ar.css');
-    await loadScript(BASE + 'ui/i18n.js');
-    await loadScript(BASE + 'ui/plumi.js');
-    await loadScript(BASE + 'entry.js');
+    loadCss(BASE + 'ui/panel.css?v=' + VER);
+    loadCss(BASE + 'ui/plumi.css?v=' + VER);
+    loadCss(BASE + 'ui/frame.css?v=' + VER);
+    loadCss(BASE + 'ui/mes.css?v=' + VER);
+    loadCss(BASE + 'ui/rtl-ar.css?v=' + VER);
+    await loadScript(BASE + 'ui/i18n.js?v=' + VER);
+    await loadScript(BASE + 'ui/plumi.js?v=' + VER);
+    await loadScript(BASE + 'entry.js?v=' + VER);
     wireEvents();
     arabizeByLang();
     addOpenButton();
