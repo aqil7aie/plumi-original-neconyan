@@ -5879,7 +5879,7 @@
     var text = '', finish = '', err = '', last = Date.now(), idleT = null, started = false;
     // диагностика пустого ответа: сколько пришло байт/кусков, рассуждение модели, провайдер 
     var D = { bytes: 0, events: 0, reasoning: 0, provider: '', model: '', tail: '', http: 0, ct: '', t0: Date.now(), first: 0, chunks: 0, gap: 0, done: false, badJson: 0 };
-    var body = { model: n.model, messages: [{ role: 'user', content: prompt }], stream: !noStream }, usage = null;	
+    var body = { model: n.model, messages: [{ role: 'user', content: prompt + '\n\n[تعليمة أخيرة ملزمة: اكتب كل مخرجاتك بعربية طبيعية احترافية مفهومة، لا ترجمة حرفية ركيكة. صِغ المعنى كما يقوله عربي فصيح، بجمل قصيرة واضحة، وتجنب التراكيب المنقولة عن الإنجليزية أو الروسية. أسماء الأعلام كما هي، والوسوم الإنجليزية بين قوسين كما هي.]' }], stream: !noStream }, usage = null;	
     if (maxTok > 0) body.max_tokens = maxTok;
     if (!noStream && !S.netNoUsage) body.stream_options = { include_usage: true };	
     // «Без рассуждения»: модель отвечает сразу, не тратя предел на размышления. OpenRouter понимает reasoning.enabled,

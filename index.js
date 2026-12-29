@@ -310,7 +310,8 @@ async function generateViaProfile(prompt, maxTokens) {
         return 2;
     };
     const ordered = [...profiles].sort((a, b) => score(a) - score(b));
-    const messages = [{ role: 'user', content: String(prompt || '') }];
+    const AR_STYLE = '\n\n[تعليمة أخيرة ملزمة: اكتب كل مخرجاتك بعربية طبيعية احترافية مفهومة، لا ترجمة حرفية ركيكة. صِغ المعنى كما يقوله عربي فصيح، بجمل قصيرة واضحة، وتجنب التراكيب المنقولة عن الإنجليزية أو الروسية. أسماء الأعلام كما هي، والوسوم الإنجليزية بين قوسين كما هي.]';
+    const messages = [{ role: 'user', content: String(prompt || '') + AR_STYLE }];
     const startedAt = Date.now();
     let lastErr = null;
     let timedOut = false;
