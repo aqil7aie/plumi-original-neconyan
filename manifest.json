@@ -5,12 +5,16 @@
   "optional": [],
   "js": "index.js",
   "author": "Pluniala — https://t.me/pluni_tavo (النسخة العربية بإذنها، دعم الترجمة: عقيل)",
-  "version": "0.13.7-ar2",
+  "version": "0.13.7-ar3",
   "homePage": "https://t.me/pluni_tavo",
   "auto_update": false,
   "minimum_client_version": "1.18.1",
   "description": "بلومي الأصلية نفسها منقولة إلى نيكونيان بتصميمها وسلوكها كما هي، تُرجمت واجهتها للعربية من النسخة المصدر 0.13.7 بإذن كتابي من صانعتها Pluniala. مجانية بشروطها: بلا بيع ولا وصول مدفوع ولا تبرع مقابل النسخة.",
   "license": "All rights reserved — Pluniala; Arabic version by her written permission, free only",
   "license_file": "LICENSE",
-  "hooks": { "activate": "activate", "disable": "deactivate", "delete": "deactivate" }
+  "hooks": {
+    "activate": "activate",
+    "disable": "deactivate",
+    "delete": "deactivate"
+  }
 }
