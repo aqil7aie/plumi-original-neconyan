@@ -249,19 +249,38 @@ async function lorebookOf(name) {
 let sendService = null;
 async function generateViaProfile(prompt, maxTokens) {
     const c = ctx();
-    const profiles = c.extensionSettings?.connectionManager?.profiles || [];
-    const profile = profiles.find((p) => /dolphin/i.test(`${p.name || ''} ${p.model || ''}`)) || profiles[0];
-    if (!profile) throw new Error('لا ملف اتصال في نيكونيان لطلب بلومي');
+    const cm = c.extensionSettings?.connectionManager || {};
+    const profiles = cm.profiles || [];
+    if (!profiles.length) throw new Error('لا ملف اتصال في نيكونيان لطلب بلومي — أنشئ ملف اتصال أولاً');
     if (!sendService) {
         sendService = c.ConnectionManagerRequestService
             || (await import('../../shared.js')).ConnectionManagerRequestService;
     }
+    // الترتيب: دولفين الخلفي أولاً، ثم ملف المحادثة المختار، ثم البقية.
+    // إن فشل ملف (جسر مطفأ مثلاً) نجرّب التالي بدل موت الطلب كله.
+    const score = (p) => {
+        const s = `${p.name || ''} ${p.model || ''} ${p['api-url'] || ''}`;
+        if (/dolphin|dphn|deepseek/i.test(s)) return 0;
+        if (cm.selectedProfile && p.id === cm.selectedProfile) return 1;
+        return 2;
+    };
+    const ordered = [...profiles].sort((a, b) => score(a) - score(b));
     const messages = [{ role: 'user', content: String(prompt || '') }];
-    const result = await sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
-        stream: false, extractData: true, includePreset: false, includeInstruct: false,
-    });
-    if (typeof result === 'string') return result;
-    return result?.content || result?.text || result?.choices?.[0]?.message?.content || '';
+    let lastErr = null;
+    for (const profile of ordered) {
+        try {
+            const result = await sendService.sendRequest(profile.id, messages, maxTokens || 6000, {
+                stream: false, extractData: true, includePreset: false, includeInstruct: false,
+            });
+            const text = typeof result === 'string' ? result
+                : (result?.content || result?.text || result?.choices?.[0]?.message?.content || '');
+            if (text) return text;
+            lastErr = new Error(`ملف «${profile.name || profile.id}» رجع فارغاً`);
+        } catch (e) {
+            lastErr = new Error(`ملف «${profile.name || profile.id}»: ${(e && e.message) || e}`);
+        }
+    }
+    throw new Error('فشل اتصال بلومي بكل ملفات نيكونيان — آخر خطأ: ' + ((lastErr && lastErr.message) || 'غير معروف'));
 }
 
 // ---------- واجهة Tavo ----------
@@ -562,8 +581,37 @@ async function ensurePanelForCurrentChat() {
 async function boot() {
     // اتجاه عربي للوحة والشريط مع بقاء التصميم والألوان والحركة كما هي.
     const rtl = document.createElement('style');
-    rtl.textContent = '.pblk-ov,#pblk-mes-wrap{direction:rtl}';
+    rtl.textContent = '.pblk-ov,#pblk-mes-wrap{direction:rtl}'
+        // ألوان الكتل كما بتافو حرفياً: المفعّلة مصبوغة بلون مجموعتها وحدّها،
+        // وأيقونتها بدائرة مصمتة بلون المجموعة. تقوية ضد ثيمات نيكونيان فقط.
+        + 'body .pblk-ov .pblk-chips-cards.pblk-tone .pblk-chip.on{background:color-mix(in srgb,var(--c) 32%,var(--pb-surface))!important;box-shadow:inset 0 0 0 2px var(--c)!important;color:var(--pb-text)!important}'
+        + 'body .pblk-ov .pblk-chips-cards.pblk-tone .pblk-chip.on .pblk-chip-i.has-ic2 .pblk-ic2{background:var(--c)!important;color:var(--ci,var(--tn-ink))!important}'
+        + 'body .pblk-ov .pblk-chips-cards.pblk-tone .pblk-chip .pblk-chip-i.has-ic2 .pblk-ic2 svg{stroke:currentColor}';
     document.head.append(rtl);
+    // صور الماسكوت بالأصلية بمسار تافو المطلق /plugins/plumi.blocks/ui/img/
+    // وهو غير موجود بنيكونيان فتظهر مربعات فارغة؛ نعيد كتابتها لمجلد الإضافة.
+    const fixImg = (n) => {
+        if (n.nodeType !== 1) return;
+        const fix = (el) => {
+            const src = el.getAttribute && el.getAttribute('src');
+            if (src && src.includes('/plugins/plumi.blocks/')) {
+                el.setAttribute('src', BASE + src.split('/plugins/plumi.blocks/')[1]);
+            }
+            const st = el.getAttribute && el.getAttribute('style');
+            if (st && st.includes('/plugins/plumi.blocks/')) {
+                el.setAttribute('style', st.replaceAll('/plugins/plumi.blocks/', BASE));
+            }
+        };
+        fix(n);
+        n.querySelectorAll && n.querySelectorAll('img,[style*="plumi.blocks"]').forEach(fix);
+    };
+    document.querySelectorAll('img,[style*="plumi.blocks"]').forEach(fixImg);
+    new MutationObserver((muts) => {
+        for (const m of muts) {
+            m.addedNodes.forEach(fixImg);
+            if (m.type === 'attributes') fixImg(m.target);
+        }
+    }).observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['src', 'style'] });
     // رسالة فشل الإقلاع من ملف الأصلية تُعرض عربية إن بقيت.
     new MutationObserver(() => {
         const fail = document.getElementById('pblk-fail');
