@@ -625,21 +625,44 @@ async function arabizeByLang() {
         const trNode = (n) => {
             if (n.nodeType === 3) {
                 const t = n.nodeValue.trim();
-                if (t && map[t]) n.nodeValue = n.nodeValue.replace(t, map[t]);
+                // لا إسناد إن لم يتغير النص: قاموس فيه «.» تترجم لنفسها،
+                // وإسنادها يطلق تغييراً يستدعي المراقب بلا نهاية فيجمّد الصفحة.
+                if (t && map[t] && map[t] !== t) {
+                    const v = n.nodeValue.replace(t, map[t]);
+                    if (v !== n.nodeValue) n.nodeValue = v;
+                }
                 isolateLatin(n);
                 return;
             }
             if (n.nodeType !== 1) return;
-            if (n.closest && n.closest('textarea,input,[contenteditable]')) return;
+            if (n.closest && n.closest('bdi,textarea,input,[contenteditable],script,style')) return;
             for (const a of ['placeholder', 'title', 'aria-label']) {
                 const v = n.getAttribute && n.getAttribute(a);
-                if (v && map[v.trim()]) n.setAttribute(a, map[v.trim()]);
+                if (v && map[v.trim()] && map[v.trim()] !== v) n.setAttribute(a, map[v.trim()]);
             }
-            n.childNodes.forEach(trNode);
+            // لقطة ثابتة لا قائمة حية: عزل اللاتيني يستبدل العقدة بعدة عقد،
+            // والمشي على القائمة الحية يعيد زيارة الإخوة أسياً ويجمّد الواجهة
+            // (صفحة الأماكن خصوصاً لكثرة النص المختلط فيها).
+            Array.from(n.childNodes).forEach(trNode);
         };
-        const scan = () => document.querySelectorAll('.pblk-ov,#pblk-mes-wrap').forEach(trNode);
-        scan();
-        new MutationObserver(scan).observe(document.body, { childList: true, subtree: true, characterData: true });
+        const inPlumi = (n) => {
+            const e = n.nodeType === 1 ? n : n.parentElement;
+            return !!(e && e.closest && e.closest('.pblk-ov,#pblk-mes-wrap'));
+        };
+        document.querySelectorAll('.pblk-ov,#pblk-mes-wrap').forEach(trNode);
+        // المضاف والمتغير فقط لا مسح اللوحة كلها عند كل تغيير، وبلا إعادة
+        // دخول: تغييراتنا نفسها لا تستدعي جولة جديدة.
+        let busy = false;
+        new MutationObserver((muts) => {
+            if (busy) return;
+            busy = true;
+            try {
+                for (const m of muts) {
+                    if (m.type === 'childList') m.addedNodes.forEach((n) => { if (inPlumi(n)) trNode(n); });
+                    else if (m.type === 'characterData' && inPlumi(m.target)) trNode(m.target);
+                }
+            } finally { busy = false; }
+        }).observe(document.body, { childList: true, subtree: true, characterData: true });
     } catch (e) { /* noop */ }
 }
 
