@@ -1,0 +1,56 @@
+Плуми · хранительница мира (Plumi · Keeper of the World)
+© 2026 Pluniala · t.me/pluni_tavo
+Впервые опубликовано 22 октября 2026 года.
+
+ВСЕ ПРАВА ЗАЩИЩЕНЫ.
+
+Этот плагин целиком — код, интерфейс, тексты, правила и промпты для моделей,
+иконки, рисунки и маскот Плуми — авторская работа Pluniala.
+
+Разрешено:
+- скачать плагин и пользоваться им в приложении Tavo для себя;
+- читать код, чтобы понять, как плагин работает.
+
+Без письменного разрешения автора запрещено:
+- копировать код, тексты, промпты, рисунки или иконки, целиком или частями,
+  в другие проекты;
+- изменять плагин и распространять изменённые версии;
+- выпускать свои плагины, расширения или программы, сделанные на основе этого
+  кода, его текстов или промптов, в том числе в пересказе или переводе;
+- выкладывать плагин в других местах, выдавать его за свой или продавать;
+- убирать или менять эту лицензию и указание автора.
+
+За разрешением — к автору: t.me/pluni_tavo
+
+Плагин даётся «как есть», без каких-либо гарантий. Автор не отвечает за
+убытки, потерю данных или иные последствия использования плагина.
+
+------------------------------------------------------------------------
+
+Plumi · Keeper of the World
+© 2026 Pluniala · t.me/pluni_tavo
+First published on 22 October 2026.
+
+ALL RIGHTS RESERVED.
+
+This plugin as a whole — its code, interface, texts, model rules and
+prompts, icons, drawings and the Plumi mascot — is the original work of
+Pluniala.
+
+You may:
+- download the plugin and use it in the Tavo app for yourself;
+- read the code to understand how the plugin works.
+
+Without the author's written permission you may not:
+- copy the code, texts, prompts, drawings or icons, in whole or in part,
+  into other projects;
+- modify the plugin or distribute modified versions;
+- release your own plugins, extensions or programs based on this code,
+  its texts or prompts, including in paraphrase or translation;
+- republish the plugin elsewhere, present it as your own, or sell it;
+- remove or alter this license or the author credit.
+
+For permission, contact the author: t.me/pluni_tavo
+
+The plugin is provided "as is", without warranty of any kind. The author
+is not liable for any damages, data loss or other consequences of using it.
