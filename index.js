@@ -8,6 +8,24 @@ const BASE = new URL('.', import.meta.url).href;
 const ctx = () => globalThis.SillyTavern.getContext();
 const clone = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
 
+// نيكونيان يكشف المحادثة الحالية بـ characterId/groupId وchatId اسم ملف المحادثة
+// (characters[this_chid]?.chat)؛ عند الإقلاع على الشاشة الرئيسية لا محادثة بعد.
+function chatOpenNow() {
+    try {
+        const c = ctx();
+        if (c.groupId) return true;
+        if (c.characterId !== null && c.characterId !== undefined && c.characterId !== ''
+            && (c.characters || [])[c.characterId]) return true;
+        return !!c.chatId;
+    } catch (e) { return false; }
+}
+function translatePlumiError(text) {
+    return String(text || '')
+        .replace('Плуми · хранительница мира не запустилась:', 'بلومي — حارسة العالم لم تُقلع:')
+        .replace('чат не открыт — Плуми не к чему привязаться', 'لا محادثة مفتوحة — افتح محادثة أولاً ثم اضغط بلومي')
+        .replace('объект tavo недоступен во фрагменте панели', 'واجهة التوافق غير متاحة بعد');
+}
+
 // ---------- التخزين: متغيرات المحادثة والعامة ----------
 function chatVars() {
     const c = ctx();
@@ -267,9 +285,9 @@ const tavo = {
     chat: {
         async current() {
             const c = ctx();
-            if (!c.chatId && !(c.chat && c.chat.length)) return null;
+            if (!chatOpenNow()) return null;
             return {
-                id: String(c.chatId || `${c.groupId || ''}|${c.characterId ?? ''}`),
+                id: chatIdNow(),
                 characters: currentCharacters(),
                 persona: { id: 'persona', name: c.name1 || 'User' },
                 lorebooks: chatLorebooks(),
@@ -358,7 +376,7 @@ const tavo = {
     },
     utils: {
         toast(text) {
-            try { globalThis.toastr?.info(String(text)); } catch (e) { /* noop */ }
+            try { globalThis.toastr?.info(translatePlumiError(text)); } catch (e) { /* noop */ }
         },
     },
 };
@@ -372,7 +390,11 @@ function dispatch(kind, ev) {
 }
 function chatIdNow() {
     const c = ctx();
-    return String(c.chatId || `${c.groupId || ''}|${c.characterId ?? ''}`);
+    let id = c.chatId;
+    if (!id && typeof c.getCurrentChatId === 'function') {
+        try { id = c.getCurrentChatId(); } catch (e) { /* noop */ }
+    }
+    return String(id || `${c.groupId || ''}|${c.characterId ?? ''}`);
 }
 function wireEvents() {
     const c = ctx();
@@ -385,7 +407,12 @@ function wireEvents() {
     on(c.eventTypes.MESSAGE_DELETED, (id) => dispatch('message:deleted', { chatId: chatIdNow(), message: { id } }));
     on(c.eventTypes.MESSAGE_EDITED, (id) => dispatch('message:updated', { chatId: chatIdNow(), message: { id } }));
     on(c.eventTypes.GENERATION_STOPPED, () => dispatch('generation:cancelled', { chatId: chatIdNow() }));
-    on(c.eventTypes.CHAT_CHANGED, () => { mountMesStrip(); });
+    on(c.eventTypes.CHAT_CHANGED, () => {
+        mountMesStrip();
+        // بلومي الأصلية تُقلع مربوطة بمحادثة واحدة؛ عند فتح محادثة أو تبديلها
+        // نعيد تحميل لوحتها (blocks ثم main) حتى ترتبط بالمحادثة الحالية.
+        setTimeout(() => { ensurePanelForCurrentChat(); }, 350);
+    });
     // قبل توليد الراوي: بلومي تجمع ورقتها وتحقن بعمقها كما بالأصل.
     on(c.eventTypes.GENERATION_STARTED, async (type, options, dryRun) => {
         if (dryRun || type === 'quiet' || options?.quiet_prompt) return;
@@ -451,12 +478,19 @@ function addOpenButton() {
     btn.id = 'plumi-original-open';
     btn.type = 'button';
     btn.title = 'بلومي — حارسة العالم';
-    btn.innerHTML = `<img src="${BASE}icons/plumi.png" alt="بلومي" style="width:26px;height:26px;border-radius:50%">`;
-    btn.style.cssText = 'position:fixed;inset-inline-end:14px;bottom:96px;z-index:9999;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(30,24,40,.85);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0';
-    btn.onclick = () => {
+    btn.innerHTML = `<img src="${BASE}icons/plumi.png" alt="بلومي" style="width:26px;height:26px;border-radius:50%;pointer-events:none">`;
+    btn.style.cssText = 'position:fixed;inset-inline-end:14px;bottom:96px;z-index:99999;width:44px;height:44px;border-radius:50%;border:1px solid rgba(255,255,255,.25);background:rgba(30,24,40,.85);display:flex;align-items:center;justify-content:center;cursor:pointer;padding:0;pointer-events:auto;touch-action:manipulation';
+    btn.addEventListener('click', async (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!chatOpenNow()) {
+            try { globalThis.toastr?.info('بلومي — افتح محادثة أولاً ثم اضغط بلومي'); } catch (err) { /* noop */ }
+            return;
+        }
+        await ensurePanelForCurrentChat();
         const fn = pluginHandlers.input['plumi-open-input'] || pluginHandlers.sidebar['plumi-open'];
         if (fn) fn();
-    };
+    });
     document.body.append(btn);
 }
 
@@ -486,23 +520,72 @@ async function arabizeByLang() {
     } catch (e) { /* noop */ }
 }
 
+// تحميل لوحة بلومي الأصلية مربوطة بالمحادثة الحالية فقط.
+// بلا محادثة لا نحمّلها أصلاً حتى لا تفشل إقلاعاً؛ وعند تبديل المحادثة
+// نعيد blocks.js ثم main.js لأن النسخة الحية تربط نفسها بمحادثة واحدة
+// وتسكت عند الانتقال لغيرها، كما في تافو حيث تُبنى اللوحة لكل محادثة.
+let panelLoadingFor = null;
+async function ensurePanelForCurrentChat() {
+    if (!chatOpenNow()) return false;
+    const id = chatIdNow();
+    const inbox = globalThis.__plumiInbox;
+    if (inbox && typeof inbox.reader === 'function' && String(inbox.chatId) === id
+        && !document.getElementById('pblk-fail')) {
+        mountMesStrip();
+        return true;
+    }
+    if (panelLoadingFor === id) return false;
+    panelLoadingFor = id;
+    try {
+        document.getElementById('pblk-fail')?.remove();
+        if (inbox) inbox.reader = null;
+        await loadScript(BASE + 'ui/blocks.js?v=' + Date.now());
+        await loadScript(BASE + 'ui/main.js?v=' + Date.now());
+        // انتظر قارئ صندوق الأحداث: علامة نجاح إقلاع اللوحة وربطها بالمحادثة،
+        // وبعدها يظهر شريطها تحت الرد وزرها يعمل كما بالأصل.
+        for (let i = 0; i < 50; i++) {
+            const box = globalThis.__plumiInbox;
+            if (box && typeof box.reader === 'function') break;
+            if (document.getElementById('pblk-fail')) break;
+            await new Promise((r) => setTimeout(r, 200));
+        }
+        mountMesStrip();
+        return !!(globalThis.__plumiInbox && typeof globalThis.__plumiInbox.reader === 'function');
+    } catch (e) {
+        console.error('[plumi-original] panel load failed', e);
+        return false;
+    } finally {
+        if (panelLoadingFor === id) panelLoadingFor = null;
+    }
+}
+
 async function boot() {
     // اتجاه عربي للوحة والشريط مع بقاء التصميم والألوان والحركة كما هي.
     const rtl = document.createElement('style');
     rtl.textContent = '.pblk-ov,#pblk-mes-wrap{direction:rtl}';
     document.head.append(rtl);
+    // رسالة فشل الإقلاع من ملف الأصلية تُعرض عربية إن بقيت.
+    new MutationObserver(() => {
+        const fail = document.getElementById('pblk-fail');
+        if (fail && fail.title) fail.title = translatePlumiError(fail.title);
+        document.querySelectorAll('body > div').forEach((n) => {
+            if (n.textContent && n.textContent.includes('Плуми · хранительница мира не запустилась')) {
+                n.textContent = translatePlumiError(n.textContent);
+            }
+        });
+    }).observe(document.body, { childList: true, subtree: true });
     loadCss(BASE + 'ui/panel.css');
     loadCss(BASE + 'ui/plumi.css');
     loadCss(BASE + 'ui/frame.css');
     loadCss(BASE + 'ui/mes.css');
     await loadScript(BASE + 'ui/i18n.js');
-    await loadScript(BASE + 'ui/blocks.js');
     await loadScript(BASE + 'ui/plumi.js');
     await loadScript(BASE + 'entry.js');
     wireEvents();
-    await loadScript(BASE + 'ui/main.js');
     arabizeByLang();
     addOpenButton();
+    // اللوحة تُحمَّل فقط إن كانت محادثة مفتوحة؛ وإلا تنتظر حدث تبديل المحادثة.
+    await ensurePanelForCurrentChat();
     mountMesStrip();
     const c = ctx();
     if (c.SlashCommandParser && c.SlashCommand) {
@@ -510,7 +593,8 @@ async function boot() {
             c.SlashCommandParser.addCommandObject(c.SlashCommand.fromProps({
                 name: 'plumi',
                 helpString: 'فتح بلومي — حارسة العالم',
-                callback: () => {
+                callback: async () => {
+                    await ensurePanelForCurrentChat();
                     const fn = pluginHandlers.input['plumi-open-input'] || pluginHandlers.sidebar['plumi-open'];
                     if (fn) fn();
                     return '';
